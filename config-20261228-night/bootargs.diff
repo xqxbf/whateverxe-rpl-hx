@@ -1,0 +1,11 @@
+--- /Users/nine/Desktop/黑苹果驱动备份-20261228/config-20261228-night/config.plist.bak-2245	2026-12-28 17:18:56
++++ /Volumes/ESP_disk0s1/EFI/OC/config.plist	2026-12-28 22:45:30
+@@ -3167,7 +3167,7 @@
+ 				AAAAAAAAAAAAAAAAAAA=
+ 				</data>
+ 				<key>boot-args</key>
+-				<string>keepsyms=1 debug=0x100 nvfb=1 nvaccel=1 nvfbheads=4 -nvkmsnosmooth nvrmacpibl=1 -vi2c-force-polling -allow3d -disablegfxfirmware -igfxdvmt</string>
++				<string>keepsyms=1 nvfb=1 nvaccel=1 nvfbheads=4 -nvkmsnosmooth nvrmacpibl=1 -vi2c-force-polling -allow3d -disablegfxfirmware -igfxdvmt</string>
+ 				<key>csr-active-config</key>
+ 				<data>
+ 				AwgAAA==
