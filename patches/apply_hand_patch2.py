@@ -7,7 +7,7 @@ root = pathlib.Path(os.environ.get(
     "WEX_SRC",
     str(pathlib.Path(__file__).resolve().parent.parent / "src" / "WhateverXe-0.9.0"))).resolve()
 if not root.is_dir():
-    sys.exit("WEX_SRC 不存在：%s\n先到官方仓库取 WhateverXe 0.9.0 源码，放到 src/WhateverXe-0.9.0" % root)
+    sys.exit("WEX_SRC does not exist: %s\nFetch WhateverXe 0.9.0 source and place it at src/WhateverXe-0.9.0" % root)
 cpp = root / "WhateverXe" / "kern_xe.cpp"
 src = cpp.read_text()
 
