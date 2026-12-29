@@ -1,2 +1,6 @@
 .DS_Store
-*.tar.gz
+._*
+src/
+build/
+*.log
+*.bak-*

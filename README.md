@@ -1,65 +1,161 @@
-# WhateverXe 核显点亮备份（ASUS TUF F16 / RPL-HX）
+# whateverxe-rpl-hx
 
-这是一份**实测可用**的黑苹果核显状态备份：Intel 核显自己驱动内屏 2560×1600，Metal 硬件加速有效，独显不接管显示。仓库里只有 kext 二进制、配套 OpenCore 配置和说明文档，**不含驱动源码**（源码树不在这台机器上）。
+English | [中文](README_CN.md)
 
-## 机器
+Source-level patches that make the internal eDP panel light up on Raptor Lake-HX laptops running macOS, on top of [WhateverXe](https://github.com/b00t0x/WhateverXe) 0.9.0.
 
-| 项 | 值 |
+| Platform | OS | State |
+|---|---|---|
+| i7-13650HX (RPL-HX) + UHD iGPU, eDP panel 2560×1600 | macOS 26.7.5 Tahoe (25G450) | Panel lit, HiDPI correct, Metal active; **brightness not adjustable** |
+
+## Upstream project
+
+| Item | Detail |
 |---|---|
-| 机型 | ASUS TUF Gaming F16（FX607JV） |
-| CPU | i7-13650HX（Raptor Lake-HX） |
-| 核显 | Intel UHD Graphics（iGPU，接内屏） |
-| 独显 | RTX 4060 Laptop（Ada，未参与显示） |
-| 内屏 | MNG007DA5-1（CSOT T3），2560×1600 |
-| 系统 | macOS 26.7.5 Tahoe（build 25G450） |
-| 引导 | OpenCore（config 见各目录） |
+| Project | [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) — a Lilu plugin derived from [WhateverGreen](https://github.com/acidanthera/WhateverGreen), adapting Apple's graphics drivers for selected Intel Xe-LP integrated GPUs |
+| Version used | **0.9.0** (tag `0.9.0`, commit `6a92835`) — the patch search strings target this release only |
+| Companion packages | [WhateverXe-Graphics](https://github.com/b00t0x/WhateverXe-Graphics) 0.4.6 (framebuffer/accelerator payload), [AMFIAnchor](https://github.com/b00t0x/AMFIAnchor) + injector |
+| Framework | [acidanthera/Lilu](https://github.com/acidanthera/Lilu) ≥ 1.7.2, loaded before WhateverXe |
+| Build SDK | [acidanthera/MacKernelSDK](https://github.com/acidanthera/MacKernelSDK) |
+| Upstream coverage | Tiger Lake-U, Alder Lake-N/H/P/S and Raptor Lake-U verified; **Alder Lake-HX and Raptor Lake-S/HX internal eDP sit under "expected to work, not yet tested on hardware"** — this repo is one data point filling that gap |
+| License | BSD-3-Clause (`Copyright (c) 2018, vit9696`), retained verbatim |
 
-## 目录
+This repository contains **only** patches, scripts, documentation and a reference config. It does not redistribute upstream source or binaries.
 
+## Why this patch set exists
+
+Upstream gates panel power on a successful PWM capture:
+
+```cpp
+if (!adlsCapturePanelPWM(controller)) return kIOReturnNotReady;   // vetoes the whole light-up sequence
 ```
-2026-12-28-working/   点亮 + 加速，最终采用的一份
-2026-12-28-smooth/    同代更早一版，作为对照
-config-20261228-night/ 当晚改引导参数的记录（config 备份 + bootargs diff）
-official-wex/         官方原版 WhateverXe 0.9.0，只作对照
-```
 
-每个备份目录里都有：`WhateverXe.kext/`（驱动）、`config.plist`（配套 OC 配置）、`AMFIAnchor`（锚点二进制，仅对照）、`esp-kexts-list.txt`（备份时 ESP 里 Kexts 的完整清单）、`SHA256SUMS`（校验值）、`README.md`（当时的状态记录）。
+`adlsCapturePanelPWM` requires fuse register `0x42000` bit24 (`0x01000000`). On RPL-HX that register reads **`0x8C000000`** — bit24 clear — so the condition can never be true, the native `LightUpEDP` sequence never runs, and the panel never gets power. Black screen, no backlight.
 
-## 为什么原来点不亮
+Full analysis: [`docs/00-root-cause-panel-black.md`](docs/00-root-cause-panel-black.md).
 
-`adlsCapturePanelPWM` 拿 fuse 寄存器 bit `0x01000000` 当“PWM 可用”的判据，但 RPL-HX 上这颗寄存器读出 `0x8C000000`，bit24 恒为 0，判据永远不成立 → 老代码直接 `return kIOReturnNotReady`，把原生 `LightUpEDP` 否决掉 → 面板从不上电，全黑无背光。
+### What the patches change
 
-补丁 1 的做法是“PWM 捕获失败就退回原生点亮路径”，改完立刻出画面。这就是 `2026-12-28-working` 里那份 kext。
+| # | Where | Kind | Change |
+|---|---|---|---|
+| p1-1 | `tglApplyPanelTiming` | diagnostics (behaviour-neutral) | one `return` split into 24 observable gates → `WEXPanelTimingReject` |
+| p1-2 | new `tglPanelPowerSnapshot` | diagnostics (read-only) | samples PP_STATUS/PP_CONTROL/PWM before and after light-up |
+| p1-3 | `adlsPanelPWMTarget` | diagnostics (behaviour-neutral) | 16 gates split, failures published as `WEXPanelPWMTargetReject` |
+| p1-4 | `adlsCapturePanelPWM` | diagnostics | publishes raw wells/fuse/period/control as `WEXPanelPWMCapture` |
+| **p1-5** | `wrapADLSLightUpEDP` | **behaviour change** | failed PWM capture no longer vetoes light-up; degrades to native, records `WEXLightUpEDPRecord` |
+| **p1-6** | `wrapADLSPanelBacklight` | **behaviour change** | failed duty computation falls back to the native backlight handler instead of `kIOReturnNotReady` |
+| **p2-1** | `adlsCapturePanelPWM` | **behaviour change** | trusts a valid live period; the fuse bit becomes fallback only |
+| **p2-2** | `wrapADLSPanelBacklight` | **behaviour change** | sets `BXT_BLC_PWM_CTL` bit31 when unset before writing duty; records call number and read-back |
 
-## 现在的能力边界
+Two variants ship as separate releases:
 
-- 内屏正常点亮，2560×1600，HiDPI 缩放正常，Metal 可用，流畅度和独显直连时期相当
-- `PP_STATUS(0xC7200) = 0x80000008`、`PP_CONTROL(0xC7204) = 0x67`，面板电源时序完成、背光使能
-- **亮度还调不了**：`PWM FREQ=17777 / DUTY=4746 / CTL=0`，PWM 输出没使能，亮度固定。补丁 2 写好了但没编译没装，属于未完成项
+- **`v0.1.0-lit`** — patch1 only. Panel lit, acceleration active, backlight at panel default.
+- **`v0.1.0-smooth`** — patch1 + patch2. Same display state plus the completed PWM write path; still no adjustable brightness.
 
-## 怎么用
+## Configuration: what carries over, what does not
 
-把对应目录里的 `WhateverXe.kext` 和 `config.plist` 覆盖到 OpenCore 的 ESP：
+### Same machine (FX607JV) — confirmed working
+
+Verified on this hardware, safe to copy verbatim:
+
+| Item | Value | Status |
+|---|---|---|
+| `Kernel > Add` order | Lilu → WhateverXe → AMFIAnchor injector | confirmed |
+| boot-args | `keepsyms=1 nvfb=1 nvaccel=1 nvfbheads=4 -nvkmsnosmooth nvrmacpibl=1 -vi2c-force-polling -allow3d -disablegfxfirmware -igfxdvmt` | confirmed (no `debug=0x100`) |
+| `csr-active-config` | `03080000` | confirmed |
+| SMBIOS | `MacBookPro16,2` | confirmed |
+| DVMT | 60 MB fixed → needs `-igfxdvmt` + `framebuffer-stolenmem=0000C003` | confirmed |
+| patch1 result | panel 2560×1600 lit, Metal active, `PP_STATUS=0x80000008`, `PP_CONTROL=0x67` | confirmed |
+
+### Other machines — theoretical, path-proven
+
+Same code path, plausible, **never tested on other hardware**:
+
+| Item | Reasoning | Status |
+|---|---|---|
+| Other RPL-HX laptops with eDP internal panels | same fuse behaviour on the same silicon family, same `adlsCapturePanelPWM` path | theoretical |
+| patch1's degrade-to-native policy on any RPL-HX | the native sequence powers the panel without WEX, so removing the veto is not panel-specific | theoretical |
+| patch2's live-period acceptance | depends on firmware/donor programming a valid `0xC8254`; if a machine boots with period 0, patch2 falls back to the fuse gate and behaves like patch1 | theoretical |
+| RPL-S / ADL-HX internal panels | upstream lists them untested; our evidence does not extend there | theoretical |
+
+### Must be redone per machine
+
+Do not copy these across models:
+
+| Item | Why |
+|---|---|
+| `framebuffer-stolenmem` / DVMT handling | depends on the BIOS DVMT setting (96 MB needs neither) |
+| Panel wiring (ddi, VBT, link rate) | comes from the machine's own VBT; wrong mapping lights nothing or the wrong display |
+| `-vi2c-force-polling`, touchpad/I2C, audio layout | board-specific devices, out of scope here |
+| USB port map | separate concern (Tahoe port-table rules, per-controller 15-port limit) — deliberately **not** part of this repo |
+| SMBIOS serial/MLB/UUID | `MacBookPro16,2` still applies to RPL-HX, but the identity values must be your own |
+
+## Current results
+
+Panel `MNG007DA5-1` (CSOT T3), 2560×1600, HiDPI scaling correct, Metal device available, smoothness comparable to the discrete-GPU era (subjective, unmeasured).
+
+| Register | Value | Meaning |
+|---|---|---|
+| `PP_STATUS` (`0xC7200`) | `0x80000008` | panel power sequencing complete |
+| `PP_CONTROL` (`0xC7204`) | `0x67` | power on + backlight enable |
+| `PWM FREQ` (`0xC8254`) | 17777 (lit) / 19200 (smooth) | ~1000 Hz, programmed by the donor |
+| `PWM CTL` (`0xC8250`) | `0` (lit) / `0x80000000` (smooth) | master enable |
+| `fuse` (`0x42000`) | `0x8C000000` | bit24 = 0, upstream gate permanently false |
+
+Build and test status:
+
+| Check | Result |
+|---|---|
+| Clean 0.9.0 + patch1 build | passes, ~1.98 MB kext; differs from the historical build by 17 bytes (LC_UUID + version string) |
+| Clean 0.9.0 + patch1 + patch2 build | passes; 328 bytes off the historical build, not chased to byte equality |
+| Patch replay | patch1+patch2 output matches the hand-edited tree line for line |
+| Upstream `tools/test.py` | baseline (clean 0.9.0) 229 passed / 0 failed; after both patches 227 passed / 2 failed (`adls_panel_pwm`, `display13_panel_runtime`) — exactly the two functions whose semantics changed, documented in [`patches/README.md`](patches/README.md) |
+| Real hardware | FX607JV / RPL-HX / Tahoe 26.7.5 — see table above |
+
+## Current bugs and limitations
+
+Ordered by how likely you are to hit them.
+
+1. **Brightness cannot be adjusted.** The chain completes (349 events; duty 632→974 written and read back identically; CTL bit31 set) and the picture never changes — this panel's backlight is not driven by PCH PWM. The remaining channels (eDP AUX DPCD `0x720`, EC/ACPI `_BCM`) are large changes with a real risk of returning to a black screen. See [`docs/03-brightness-not-adjustable.md`](docs/03-brightness-not-adjustable.md)
+2. **Two upstream unit tests fail by design.** `adls_panel_pwm` and `display13_panel_runtime` assert the behaviour this project intentionally removes. Not a regression — do not "fix" them by editing the tests.
+3. **Rebuilt binaries are not byte-identical to the releases** (patch1+patch2 differs by 328 bytes). Record your own `shasum`; never treat hash equality as verification.
+4. **The reference config cannot boot as-is.** `MLB`/`ROM`/`SystemSerialNumber`/`SystemUUID` are placeholders and that state has never been boot-tested.
+5. **Single machine validated.** No external display, no Thunderbolt output, no sleep/wake on this path.
+6. **Panics hang with `debug=0x100`.** Removed from the reference boot-args; adding it back means a hung panic instead of an automatic reboot.
+7. **USB port mapping is out of scope.** A missing port-mapped internal device (SD reader etc.) belongs to separate USB mapping work, not to these patches.
+
+## Quick start
 
 ```sh
-# 挂载 ESP（盘号每次开机可能变，先 diskutil list 确认）
-osascript -e 'do shell script "mkdir -p /Volumes/EFI; /sbin/mount -t msdos /dev/disk0s1 /Volumes/EFI" with administrator privileges'
+# 1) source
+mkdir -p src && git clone --branch 0.9.0 https://github.com/b00t0x/WhateverXe src/WhateverXe-0.9.0
+#    then place Lilu.kext and MacKernelSDK inside src/WhateverXe-0.9.0 (see docs/04)
 
-sudo rm -rf /Volumes/EFI/EFI/OC/Kexts/WhateverXe.kext
-sudo cp -R <本仓库>/2026-12-28-working/WhateverXe.kext /Volumes/EFI/EFI/OC/Kexts/
-sudo cp <本仓库>/2026-12-28-working/config.plist /Volumes/EFI/EFI/OC/config.plist
+# 2) patches (p1 first; p2 optional and dependent on p1)
+python3 patches/apply_hand_patch.py
+python3 patches/apply_hand_patch2.py
+
+# 3) build
+cd src/WhateverXe-0.9.0 && python3 tools/build.py --release && cd ../..
+
+# 4) install (backs up the existing kext first)
+sudo tools/install-kext.sh src/WhateverXe-0.9.0/build/WhateverXe.kext
 ```
 
-**先备份自己原来的 `config.plist`**。这份配置是给 FX607JV 这一台调的，换机型不能直接用。
+`WEX_SRC=/path/to/WhateverXe-0.9.0` overrides the default source location. Requirements, OpenCore preconditions and rollback: [`docs/04-build-and-install.md`](docs/04-build-and-install.md).
 
-## 隐私说明（重要）
+## Layout
 
-发布前我把 `config.plist` 里 PlatformInfo 的 `MLB`、`ROM`、`SystemSerialNumber`、`SystemUUID` 全换成了占位值（`REPLACE-ME-MLB` 这类）。你要拿它开机，得先填回自己生成的值，否则 iServices 之类会出问题。
+```
+patches/   patch scripts (targeted replacements against 0.9.0 source) + rationale
+tools/     probe.py diagnostics, install-kext.sh, backup-esp.sh
+config/    sanitized OpenCore reference config, boot-args diff, kext list
+machines/  per-machine facts (panel, SMBIOS, boot-args, register readings)
+docs/      root cause, patch1, patch2, brightness investigation, build/install, diagnostics
+```
 
-同时没上传原始 `.tar.gz`：里面是同样的内容，但带着我改之前的原始序列号。
+## Credits and license
 
-## 已知局限
+Upstream: [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe), [WhateverXe-Graphics](https://github.com/b00t0x/WhateverXe-Graphics), [AMFIAnchor](https://github.com/b00t0x/AMFIAnchor). Lineage: [acidanthera/WhateverGreen](https://github.com/acidanthera/WhateverGreen), [acidanthera/Lilu](https://github.com/acidanthera/Lilu), [acidanthera/MacKernelSDK](https://github.com/acidanthera/MacKernelSDK).
 
-- 只在这台 FX607JV + macOS 26.7.5 上验证过，别的机型不保证
-- 亮度调节没做完，见上
-- 雷电、休眠这些没在这份备份的范围内
+BSD-3-Clause, retaining upstream's copyright notice. Patches, scripts and docs added here are released under the same license. See [LICENSE](LICENSE).
