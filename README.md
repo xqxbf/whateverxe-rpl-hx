@@ -120,7 +120,12 @@ Ordered by how likely you are to hit them.
 2. **Two upstream unit tests fail by design.** `adls_panel_pwm` and `display13_panel_runtime` assert the behaviour this project intentionally removes. Not a regression — do not "fix" them by editing the tests.
 3. **Rebuilt binaries are not byte-identical to the releases** (patch1+patch2 differs by 328 bytes). Record your own `shasum`; never treat hash equality as verification.
 4. **The reference config cannot boot as-is.** `MLB`/`ROM`/`SystemSerialNumber`/`SystemUUID` are placeholders and that state has never been boot-tested.
-5. **Single machine validated.** No external display, no Thunderbolt output, no sleep/wake on this path.
+5. **Single machine validated, and display wake is flaky on this path.** No external display, no Thunderbolt output.
+   Doze → wake is a coin flip: **3 of 14 wakes** came back to a black screen, with three different failure
+   signatures, all inside `AppleIntelTGLGraphicsFramebuffer`'s wake re-init and none of them retried.
+   The patches here do not touch the wake path and upstream already reports the same symptom class
+   ([#399](https://github.com/b00t0x/WhateverXe/issues/399), [#343](https://github.com/b00t0x/WhateverXe/issues/343)).
+   Logs, statistics and the capture procedure: [#1](https://github.com/xqxbf/whateverxe-rpl-hx/issues/1).
 6. **Panics hang with `debug=0x100`.** Removed from the reference boot-args; adding it back means a hung panic instead of an automatic reboot.
 7. **USB port mapping is out of scope.** A missing port-mapped internal device (SD reader etc.) belongs to separate USB mapping work, not to these patches.
 
