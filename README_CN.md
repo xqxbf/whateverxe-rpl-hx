@@ -120,7 +120,11 @@ if (!adlsCapturePanelPWM(controller)) return kIOReturnNotReady;   // 否决整�
 2. **上游两条单元测试是按设计失败的。** `adls_panel_pwm` 和 `display13_panel_runtime` 断言的正是本项目刻意去掉的行为。不是回归，也不要靠改测试来"修好"。
 3. **重建产物与 release 里的二进制不是逐字节一致**（patch1+patch2 差 328 字节）。装自己构建的版本时自己记 `shasum`，不要把 hash 相等当验收标准。
 4. **参考配置不能直接开机。** `MLB`/`ROM`/`SystemSerialNumber`/`SystemUUID` 都是占位符，这个占位状态从来没开过机。
-5. **只验证过一台机器。** 外接屏、雷电输出、睡眠唤醒都没在这条路径上验证。
+5. **只验证过一台机器，而且这条路径上的唤醒不稳定。** 外接屏、雷电输出都没验证。
+   熄屏 → 唤醒约 **1/5 概率**失败：14 次唤醒里 3 次黑屏，三种失败签名都落在
+   `AppleIntelTGLGraphicsFramebuffer` 的唤醒重新初始化里，且失败后驱动不重试。这些补丁没碰唤醒路径，
+   上游已有同类报告（[#399](https://github.com/b00t0x/WhateverXe/issues/399)、[#343](https://github.com/b00t0x/WhateverXe/issues/343)）。
+   日志、统计与抓现场方法见 [#1](https://github.com/xqxbf/whateverxe-rpl-hx/issues/1)。
 6. **`debug=0x100` 会让 panic 挂死。** 参考配置里已去掉；加回去就要接受 panic 时不自动重启、只能长按电源键。
 7. **USB 端口映射不在范围内。** 如果某个走端口映射的内置设备（SD 读卡器等）消失，那属于另一条 USB 映射的线，不是这些补丁的问题。
 
