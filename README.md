@@ -144,8 +144,10 @@ Ordered by how likely you are to hit them.
 3. **Automatic brightness turns itself back on after a reboot** (`DisplayBrightnessAuto=1` again) and compresses
    the usable range — it holds the slider below full and fights deliberate settings. Turn it off; with it on, the
    top of the range is unreachable.
-4. **A hard reboot can leave the display at its default mode.** 2560×1600 has to be selected again; not related to
-   the backlight path and not investigated.
+4. **Right after a hard reboot the panel is at its default mode — expected, not a bug.** The "reopen your apps?"
+   prompt runs in its own display session with the default mode; answer it or let the timer run out and the desktop
+   comes back at the previously selected 2560×1600 by itself. Note it because it looks like a resolution reset at
+   first glance.
 5. **Two upstream unit tests fail by design.** `adls_panel_pwm` and `display13_panel_runtime` assert the behaviour
    this project intentionally removes. Not a regression — do not "fix" them by editing the tests.
 6. **Rebuilt binaries are not byte-identical to the releases** (patch1+patch2 differs by 328 bytes). Record your

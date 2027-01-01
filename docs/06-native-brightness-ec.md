@@ -173,8 +173,10 @@ Known behaviour that is not a defect:
   A6 observation, now understood rather than surprising). The driver only rewrites it when the slider moves.
 - **Automatic brightness resets itself to on after a reboot** and compresses the usable range; turning it off
   again is the workaround.
-- **A hard reboot can leave the display at its default mode** (2560×1600 has to be selected again). Unrelated to
-  the backlight path, not investigated.
+- **During the post-reboot "reopen your apps?" prompt the panel runs at its default mode** (2560×1600 has to be
+  selected again *inside that prompt session*). This is not a regression: the prompt/login session is a separate
+  display session and comes up with the default mode; once you answer it — or the timer expires — the desktop
+  returns to the previously selected 2560×1600 on its own. Nothing to fix, and nothing to do with the backlight.
 
 ## Build notes for the release
 
