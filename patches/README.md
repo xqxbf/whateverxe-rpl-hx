@@ -1,16 +1,23 @@
 # patches/
 
-Two scripts. Both are **source-level semantic patches**, not binary byte swaps: Python performs targeted text replacements in `kern_xe.cpp` / `kern_xe.hpp`, validating uniqueness before and after each edit.
+Three scripts. Both are **source-level semantic patches**, not binary byte swaps: Python performs targeted text replacements in `kern_xe.cpp` / `kern_xe.hpp`, validating uniqueness before and after each edit.
 
 ## Order and dependency
 
 ```
-apply_hand_patch.py    patch1  panel light-up      (required)
+apply_hand_patch.py                   patch1  panel light-up        (required)
         ↓
-apply_hand_patch2.py   patch2  live period + CTL   (optional, depends on patch1's output)
+apply_hand_patch2.py                  patch2  live period + CTL     (optional, depends on patch1's output)
+        ↓
+apply_hand_patch3_ec_backlight.py     patch3  EC brightness channel (depends on patch2's output)
 ```
 
-patch2's search strings are code produced by patch1, so **applying patch2 alone always ends in MISMATCH**.
+each patch's search strings are code produced by the previous one, so **applying patch2 alone, or patch3 without
+patch2, always ends in MISMATCH**.
+
+patch3 also inserts the three new boot arguments into `tests/fixtures/boot_argument_names.json`, because upstream's
+`boot_arguments` test asserts that every `PE_parse_boot_argn` name lives in the `-wex` namespace and is registered
+there. Registering them is the sanctioned way; special-casing the test is not.
 
 ## Why text replacement instead of a diff
 
@@ -67,5 +74,7 @@ Upstream ships CPU-side unit tests (`python3 tools/test.py`) that assert **upstr
 
 - **baseline (clean 0.9.0)**: 229 passed, 0 failed
 - **after patch1 + patch2**: 227 passed, 2 failed — `adls_panel_pwm` and `display13_panel_runtime`, the two functions in question
+- **after patch1 + patch2 + patch3**: still 227 passed, 2 failed — patch3 changes no function those tests cover, and its
+  boot arguments are registered, so `boot_arguments` stays green
 
 Those two failures are neither an environment problem nor a missing edit; they are the necessary consequence of changing the semantics. If you upstream this work, add tests covering the degraded behaviour — do not rewrite the existing assertions.

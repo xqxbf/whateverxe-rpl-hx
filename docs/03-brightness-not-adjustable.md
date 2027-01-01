@@ -1,5 +1,11 @@
 # 03 · Brightness is not adjustable: investigation result
 
+> **Superseded (2026-01-01).** This document is the state of the investigation *before* the ACPI dump. The
+> conclusion below — "the panel ignores PCH PWM, nothing else is reachable, stop" — was correct about the PWM
+> half and premature about the rest: the firmware's brightness byte was found afterwards and the channel now
+> works. Read it as the record of what was ruled out; the solution and its measurements are in
+> [`06-native-brightness-ec.md`](06-native-brightness-ec.md).
+
 ## Bottom line
 
 **This machine's (FX607JV) internal panel backlight is not driven by PCH PWM.** Everything the driver can do has been done: brightness events arrive, duty is computed, the register write lands, the read-back matches — and the panel does not react. The remaining plausible channels are either large changes or risk putting a working display back to black, so the investigation stops here.
