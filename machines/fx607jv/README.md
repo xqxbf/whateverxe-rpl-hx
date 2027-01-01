@@ -50,6 +50,7 @@ keepsyms=1 nvfb=1 nvaccel=1 nvfbheads=4 -nvkmsnosmooth nvrmacpibl=1 -vi2c-force-
 | `PWM DUTY` (`0xC8258`) | follows brightness 632→974 | written and read back identically |
 | `PWM CTL` (`0xC8250`) | `0` (patch1) / `0x80000000` (patch2) | master enable |
 | `fuse` (`0x42000`) | `0x8C000000` | bit24 = 0, upstream gate permanently false |
+| ACPI `MB00` byte (`0xFE700BDF`) | 3..100, follows the slider | the backlight channel that works (patch3) |
 
 ## Machine-specific traps
 
@@ -57,7 +58,12 @@ keepsyms=1 nvfb=1 nvaccel=1 nvfbheads=4 -nvkmsnosmooth nvrmacpibl=1 -vi2c-force-
 - **System Settings takes 1–3 s to open a pane** after clicking the sidebar (faster the second time); system-level, not addressed here
 - **S3 sleep is unavailable** — accepted, not being attempted
 - **Thunderbolt is not driven**; the non-Thunderbolt USB-C port works
-- **Brightness is not adjustable** — see `../../docs/03-brightness-not-adjustable.md`
+- **Brightness is adjustable natively** through ACPI `OperationRegion (MB00, SystemMemory, 0xFE700B00, 0x100)` byte
+  `0xDF`. That region is `SystemMemory`, so no EC driver is needed. Floor is 3 (0 is a real backlight-off); the
+  user's "darkest usable" position measured as slider 0.371 / OS value 2580. See `../../docs/06-native-brightness-ec.md`
+- **Automatic brightness re-enables itself after every reboot** (`DisplayBrightnessAuto=1`) and holds the slider
+  below full; disabling it is required for the top of the range
+- **The brightness byte survives shutdown**, so the next boot starts at the previous level until the slider moves
 - The ESP is FAT32 and `diskutil unmount` often hangs (no process holding it); remount or reboot
 
 ## Out of scope here

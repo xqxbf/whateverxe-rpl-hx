@@ -141,3 +141,27 @@ for n in walk(pl):
 ## Performance cost
 
 None worth measuring. Each property is written once per event and holds at most 11 `uint64`s; there is no polling or timer. The only resident cost is the static counter inside `WEXBacklightRecord` (one `uint32`).
+
+## `WEXMbdfWrite` (patch3) — the channel that actually dims this panel
+
+Ten `uint64`s, little-endian, published once per backlight call:
+
+| # | Field | Meaning |
+|---|---|---|
+| 0 | `schema` | 4 for this layout |
+| 1 | `hasPtr` | 1 if the ACPI `MB00` byte mapped (physical `0xFE700BDF`) |
+| 2 | `rawBrightness` | the value macOS handed the driver (0..65535) |
+| 3 | `floor` | the minimum the driver will ever write (default 3, `-wexfloor=`) |
+| 4 | `percent` | the OS value after inversion, i.e. slider position (0..100); raw pass-through when `-wexmap=0` |
+| 5 | `level` | what was written to the byte: `floor + (100-floor)*percent/100` |
+| 6 | `before` | byte value before this call |
+| 7 | `wrote` | 1 if the byte changed on this call, 0 if it already matched |
+| 8 | `after` | byte value after — must equal `level` when `wrote=1` |
+| 9 | `writes` | running count of actual writes since boot |
+
+How to read it in one line: `schema=4 hasPtr=1` means the channel exists; `wrote=1 after==level` means the write
+landed; a panel that does not react with `hasPtr=1` and `after==level` means the byte is a copy, not the control —
+and no further slider work is worth doing until that is resolved.
+
+`schema=4 hasPtr=1 raw=6141 floor=3 percent=54 level=55 before=61 wrote=1 after=55 writes=165` is a healthy
+sample: `3 + 97*54/100 = 55`, the previous value was 61, this call moved it.

@@ -6,7 +6,7 @@ Source-level patches that make the internal eDP panel light up on Raptor Lake-HX
 
 | Platform | OS | State |
 |---|---|---|
-| i7-13650HX (RPL-HX) + UHD iGPU, eDP panel 2560×1600 | macOS 26.7.5 Tahoe (25G450) | Panel lit, HiDPI correct, Metal active; **brightness not adjustable** |
+| i7-13650HX (RPL-HX) + UHD iGPU, eDP panel 2560×1600 | macOS 26.7.5 Tahoe (25G450) | Panel lit, HiDPI correct, Metal active; **brightness adjustable natively** through the firmware's EC channel |
 
 ## Upstream project
 
@@ -46,11 +46,15 @@ Full analysis: [`docs/00-root-cause-panel-black.md`](docs/00-root-cause-panel-bl
 | **p1-6** | `wrapADLSPanelBacklight` | **behaviour change** | failed duty computation falls back to the native backlight handler instead of `kIOReturnNotReady` |
 | **p2-1** | `adlsCapturePanelPWM` | **behaviour change** | trusts a valid live period; the fuse bit becomes fallback only |
 | **p2-2** | `wrapADLSPanelBacklight` | **behaviour change** | sets `BXT_BLC_PWM_CTL` bit31 when unset before writing duty; records call number and read-back |
+| **p3-1** | `wrapADLSPanelBacklight` | **behaviour change** | drives the real backlight channel: writes the firmware's ACPI `MB00` byte (physical `0xFE700BDF`), which is what the OEM `_BCM` uses. Imposes a floor so the slider cannot switch the backlight off, and inverts the OS duty curve so every slider step is the same size. Publishes `WEXMbdfWrite` |
+| p3-2 | `tests/fixtures/boot_argument_names.json` | registry | registers `-wexmbdf`, `-wexfloor`, `-wexmap` so upstream's boot-argument namespace test keeps passing |
 
 Two variants ship as separate releases:
 
 - **`v0.1.0-lit`** — patch1 only. Panel lit, acceleration active, backlight at panel default.
 - **`v0.1.0-smooth`** — patch1 + patch2. Same display state plus the completed PWM write path; still no adjustable brightness.
+- **`v0.2.0-brightness`** — patch1 + patch2 + patch3. Adds the working native brightness channel with floor and
+  linear slider feel.
 
 ## Configuration: what carries over, what does not
 
@@ -101,6 +105,18 @@ Panel `MNG007DA5-1` (CSOT T3), 2560×1600, HiDPI scaling correct, Metal device a
 | `PWM FREQ` (`0xC8254`) | 17777 (lit) / 19200 (smooth) | ~1000 Hz, programmed by the donor |
 | `PWM CTL` (`0xC8250`) | `0` (lit) / `0x80000000` (smooth) | master enable |
 | `fuse` (`0x42000`) | `0x8C000000` | bit24 = 0, upstream gate permanently false |
+| ACPI `MB00` byte (`0xFE700BDF`) | 3..100, follows the slider | the channel that actually dims this panel |
+
+Brightness, after patch3 (measured on hardware):
+
+| Fact | Value |
+|---|---|
+| Source of the value | ACPI `OperationRegion (MB00, SystemMemory, 0xFE700B00, 0x100)`, byte `0xDF` — the same byte the OEM `_BCM` writes |
+| Reaching it | `IOMemoryDescriptor::withPhysicalAddress` — the region is `SystemMemory`, so no EC kext is needed |
+| Minimum | `level=3` (slider 0.371 / OS value 2580 was the "darkest usable" point); 0 would be a real backlight-off |
+| Maximum | `level=100`, indistinguishable from the vendor OS at full brightness |
+| Feel | slider percentage mapped linearly, ~5 EC points per 0.05 of travel |
+| Lag | the EC ramps internally, so the picture trails the byte slightly; nothing the driver can do about it |
 
 Build and test status:
 
@@ -108,26 +124,122 @@ Build and test status:
 |---|---|
 | Clean 0.9.0 + patch1 build | passes, ~1.98 MB kext; differs from the historical build by 17 bytes (LC_UUID + version string) |
 | Clean 0.9.0 + patch1 + patch2 build | passes; 328 bytes off the historical build, not chased to byte equality |
-| Patch replay | patch1+patch2 output matches the hand-edited tree line for line |
-| Upstream `tools/test.py` | baseline (clean 0.9.0) 229 passed / 0 failed; after both patches 227 passed / 2 failed (`adls_panel_pwm`, `display13_panel_runtime`) — exactly the two functions whose semantics changed, documented in [`patches/README.md`](patches/README.md) |
+| Clean 0.9.0 + patch1 + patch2 + patch3 build | passes, `e0ce6eae…` (1,984,672 B); this replay has **not** been booted — the booted and validated build is `6ebd18ae…`, which additionally carries two proven-inert experiments |
+| Patch replay | patch1+patch2+patch3 applies cleanly to a fresh 0.9.0 checkout; every replacement asserts a single match |
+| Upstream `tools/test.py` | baseline (clean 0.9.0) 229 passed / 0 failed; after patch1+patch2 227 passed / 2 failed; after patch3 still **227 passed / 2 failed** — patch3 adds no new failures because its boot arguments are registered in the fixture |
+| Brightness on hardware | slider moves the panel, floor holds at 3, record `schema=4 … level=55 after=55 wrote=1` |
 | Real hardware | FX607JV / RPL-HX / Tahoe 26.7.5 — see table above |
 
 ## Current bugs and limitations
 
 Ordered by how likely you are to hit them.
 
-1. **Brightness cannot be adjusted.** The chain completes (349 events; duty 632→974 written and read back identically; CTL bit31 set) and the picture never changes — this panel's backlight is not driven by PCH PWM. The remaining channels (eDP AUX DPCD `0x720`, EC/ACPI `_BCM`) are large changes with a real risk of returning to a black screen. See [`docs/03-brightness-not-adjustable.md`](docs/03-brightness-not-adjustable.md)
-2. **Two upstream unit tests fail by design.** `adls_panel_pwm` and `display13_panel_runtime` assert the behaviour this project intentionally removes. Not a regression — do not "fix" them by editing the tests.
-3. **Rebuilt binaries are not byte-identical to the releases** (patch1+patch2 differs by 328 bytes). Record your own `shasum`; never treat hash equality as verification.
-4. **The reference config cannot boot as-is.** `MLB`/`ROM`/`SystemSerialNumber`/`SystemUUID` are placeholders and that state has never been boot-tested.
-5. **Single machine validated, and display wake is flaky on this path.** No external display, no Thunderbolt output.
+1. **The slider trails the picture by a fraction of a second.** The EC ramps between values on its own (a single
+   large write still fades visibly), so the panel is always a little behind the byte. Measured on this machine:
+   one write costs 0.07 ms, a 61-event drag writes 34 times in 705 ms and lands on the right final value — the
+   driver is not the slow part, and writing faster would only queue targets the EC ramps through anyway.
+2. **The brightness byte survives a reboot.** If the machine shuts down at 5% the next boot starts at 5%; the
+   driver only rewrites the byte when the slider moves. Expected behaviour of the channel, not a bug.
+3. **Automatic brightness turns itself back on after a reboot** (`DisplayBrightnessAuto=1` again) and compresses
+   the usable range — it holds the slider below full and fights deliberate settings. Turn it off; with it on, the
+   top of the range is unreachable.
+4. **A hard reboot can leave the display at its default mode.** 2560×1600 has to be selected again; not related to
+   the backlight path and not investigated.
+5. **Two upstream unit tests fail by design.** `adls_panel_pwm` and `display13_panel_runtime` assert the behaviour
+   this project intentionally removes. Not a regression — do not "fix" them by editing the tests.
+6. **Rebuilt binaries are not byte-identical to the releases** (patch1+patch2 differs by 328 bytes). Record your
+   own `shasum`; never treat hash equality as verification.
+7. **The reference config cannot boot as-is.** `MLB`/`ROM`/`SystemSerialNumber`/`SystemUUID` are placeholders and
+   that state has never been boot-tested.
+8. **Single machine validated, and display wake is flaky on this path.** No external display, no Thunderbolt output.
    Doze → wake is a coin flip: **3 of 14 wakes** came back to a black screen, with three different failure
    signatures, all inside `AppleIntelTGLGraphicsFramebuffer`'s wake re-init and none of them retried.
    The patches here do not touch the wake path and upstream already reports the same symptom class
    ([#399](https://github.com/b00t0x/WhateverXe/issues/399), [#343](https://github.com/b00t0x/WhateverXe/issues/343)).
    Logs, statistics and the capture procedure: [#1](https://github.com/xqxbf/whateverxe-rpl-hx/issues/1).
-6. **Panics hang with `debug=0x100`.** Removed from the reference boot-args; adding it back means a hung panic instead of an automatic reboot.
-7. **USB port mapping is out of scope.** A missing port-mapped internal device (SD reader etc.) belongs to separate USB mapping work, not to these patches.
+9. **A GPU command-streamer error panics unconditionally.** `tglHostCSBFatal` has no switch: one rejected CSB
+   intake (`error=4`, `Error::Rejected`) is enough to stop the machine mid-session, with the accelerator interrupt
+   context as the stack. Nothing to do with the backlight work; tracked in
+   [#3](https://github.com/xqxbf/whateverxe-rpl-hx/issues/3).
+10. **Panics hang with `debug=0x100`.** Removed from the reference boot-args; adding it back means a hung panic
+    instead of an automatic reboot.
+11. **USB port mapping is out of scope.** A missing port-mapped internal device (SD reader etc.) belongs to
+    separate USB mapping work, not to these patches.
+
+## Final summary
+
+Everything below is the state as of 2027-01-01, after the brightness work closed. Three things: the fixed points
+the conclusion rests on, how the work was sequenced, and what you can actually run.
+
+### Logical anchor points
+
+Each of these was measured, in this order, and each one removed an explanation from the set.
+
+1. **The panel ignores PCH PWM.** Duty 632→974 is written to `0xC8258` and read back identical, `BXT_BLC_PWM_CTL`
+   bit31 is set, `PP_CONTROL=0x67`, 349 backlight calls — and no pixel changes. So "the write did not land" is
+   dead; the PWM block does not drive this backlight.
+2. **The firmware's own brightness byte exists.** The vendor OS's ACPI dump shows `OperationRegion (MB00,
+   SystemMemory, 0xFE700B00, 0x100)` with field `MBDF` at offset `0xDF`, written by the DSDT `_BCM`. Physical
+   address `0xFE700BDF`.
+3. **It is `SystemMemory`, not `EmbeddedControl`.** ACPICA already maps it, so `IOMemoryDescriptor` reaches it
+   with no EC kext — decisive on a board where nothing else exposes the EC.
+4. **The mapping works and nobody else writes it.** Probe read `0x23`; forcing brightness to 0.95 / 0.50 / 0.15
+   left the byte at `35` every time.
+5. **Writing it moves the light.** The first write build booted *darker* because the byte had been left at 5% —
+   that is causality. Slider moves then followed, `wrote=1 after==level`.
+6. **The byte is a duty percentage with a real zero.** The bottom of the slider switched the backlight off, so the
+   driver has to impose a floor instead of relying on hardware.
+7. **The EC ramps by itself**, so the driver does not smooth anything, and the mapping can be linear.
+8. **The OS value is `duty ≈ slider^4`** (20-point sample), so it must be inverted back to slider position before
+   it means anything.
+9. **Automatic brightness was fighting the slider** (`AppleLMUController`/`SMCLightSensor`, `ACPI0008`): 1.0 was
+   pulled to 0.72 within 5 s. Not a driver drift.
+
+Closed dead ends: PCH PWM registers, `UTIL_PIN_CTL 0x48400`, DPCD `0x722`, `SSDT-PNLF` `_BCM`, and evaluating
+ACPI inside the brightness hot path (spinlock deadlock at boot). Details in
+[`docs/06-native-brightness-ec.md`](docs/06-native-brightness-ec.md).
+
+### Process
+
+Four measured iterations, each answering one question, each reversible:
+
+1. **Probe only** — map and read, publish `WEXMbdfWrite`, no writes. Answers "reachable?" and "already owned?"
+2. **Write behind a boot switch** — one write per brightness event. Answers "does the light follow the byte?"
+3. **Floor** — `level = floor + (100 - floor) * pct / 100`, gate removed, floor configurable. Answers "is the
+   bottom of the slider usable?"
+4. **Linear feel** — invert the OS curve, map slider percentage linearly, keep the old path behind `-wexmap=0`.
+   Answers "is the travel even?"
+
+Around the code, the install discipline mattered more than the patches: build → self-check the artifact
+(`shasum`, expected record names present) → back up the live kext and verify the backup hash → overwrite → verify
+the installed hash → reboot only then, with a known-good EFI on a USB stick → read the record and compare against
+the prediction *before* touching the slider.
+
+### Reproducible actions
+
+```sh
+# apply (order matters; patch2 needs patch1's output, patch3 needs patch2's)
+WEX_SRC=/path/to/WhateverXe-0.9.0
+python3 patches/apply_hand_patch.py
+python3 patches/apply_hand_patch2.py
+python3 patches/apply_hand_patch3_ec_backlight.py
+
+# build and install
+cd "$WEX_SRC" && python3 tools/build.py --release
+./tools/install-kext.sh "$WEX_SRC/build/WhateverXe.kext"   # from the repo root, backs up the live kext
+
+# verify after boot (10 little-endian uint64: schema hasPtr raw floor pct level before wrote after writes)
+ioreg -l -w0 | grep '"WEXMbdfWrite"'
+```
+
+Runtime switches, no rebuild needed: `-wexmap=0` (raw duty pass-through), `-wexfloor=N` (raise the minimum, ≤ 90,
+default 3), `-wexmbdf=1` (do not write the byte at all — the record still appears, which is the fastest way to
+prove on new hardware whether this byte is the channel).
+
+Re-deriving it on another board: prove the PWM path is dead there first, dump ACPI from the vendor OS, find the
+region the firmware brightness method writes, probe before writing, re-measure that machine's OS curve, then
+enable floor first and linearity second. Full checklist in
+[`docs/06-native-brightness-ec.md`](docs/06-native-brightness-ec.md).
 
 ## Quick start
 
@@ -139,6 +251,7 @@ mkdir -p src && git clone --branch 0.9.0 https://github.com/b00t0x/WhateverXe sr
 # 2) patches (p1 first; p2 optional and dependent on p1)
 python3 patches/apply_hand_patch.py
 python3 patches/apply_hand_patch2.py
+python3 patches/apply_hand_patch3_ec_backlight.py
 
 # 3) build
 cd src/WhateverXe-0.9.0 && python3 tools/build.py --release && cd ../..
@@ -156,7 +269,7 @@ patches/   patch scripts (targeted replacements against 0.9.0 source) + rational
 tools/     probe.py diagnostics, install-kext.sh, backup-esp.sh
 config/    sanitized OpenCore reference config, boot-args diff, kext list
 machines/  per-machine facts (panel, SMBIOS, boot-args, register readings)
-docs/      root cause, patch1, patch2, brightness investigation, build/install, diagnostics
+docs/      root cause, patch1, patch2, brightness (investigation + solution), build/install, diagnostics
 ```
 
 ## Credits and license
