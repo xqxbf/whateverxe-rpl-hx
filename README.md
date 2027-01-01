@@ -138,6 +138,7 @@ Ordered by how likely you are to hit them.
    large write still fades visibly), so the panel is always a little behind the byte. Measured on this machine:
    one write costs 0.07 ms, a 61-event drag writes 34 times in 705 ms and lands on the right final value — the
    driver is not the slow part, and writing faster would only queue targets the EC ramps through anyway.
+   Tracked with the rest in [#2](https://github.com/xqxbf/whateverxe-rpl-hx/issues/2).
 2. **The brightness byte survives a reboot.** If the machine shuts down at 5% the next boot starts at 5%; the
    driver only rewrites the byte when the slider moves. Expected behaviour of the channel, not a bug.
 3. **Automatic brightness turns itself back on after a reboot** (`DisplayBrightnessAuto=1` again) and compresses
